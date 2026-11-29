@@ -8,8 +8,17 @@ Runs as a Cloudflare Worker with one Durable Object, on the free Workers plan.
 ## How it decides
 
 - Learns each streamer's normal chat speed during the first minute after they go live, then keeps updating it.
-- Clips when chat runs several times faster than normal and a good share of messages are hype emotes or words,
-  or when several people ask for a clip.
+- Follows each chat spike from start to finish before deciding, counting different people (not messages),
+  how many of them post hype emotes or words, and how many ask for a clip.
+- Compares the spike with that streamer's own recent spikes and only clips the bigger ones
+  (Chill: bigger than 80%, Normal: 60%, Hyped: 40%). It gets pickier as it nears the max per stream, so the last
+  clips go to the best moments. For a new streamer, until it has seen a few spikes, it uses a fixed bar that rises
+  as clips get used.
+- Skips spikes where most of chat is typing numbers (polls, "type 1 in chat"), and ignores chat after raids,
+  gifted subs and big cheers.
+- The clip runs from about 15 seconds before chat took off (setup, plus a few seconds for stream delay and typing)
+  to the end of the reaction, 15 to 60 seconds long.
+- Also clips when several viewers clip the same moment, but only while it's still inside Twitch's 60-second window.
 - Waits between clips of the same streamer, and stops after a set number per stream.
 
 ## Rising streamers

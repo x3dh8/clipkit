@@ -301,8 +301,8 @@ details ol{margin-top:6px}
         <label>Max per stream<select id="maxPer"><option value="1">1</option><option value="3">3</option><option value="5">5</option><option value="10">10</option><option value="20">20</option></select></label>
       </div>
       <div class="grid2" style="grid-template-columns:1fr">
-        <label>Catch the reaction<select id="reactDelay"><option value="0">Clip right away</option><option value="4">Wait 4 sec</option><option value="8">Wait 8 sec (recommended)</option><option value="12">Wait 12 sec</option></select></label>
-        <p class="mute small" style="margin:-4px 0 4px">The funny part is often the reaction a few seconds after chat explodes. Waiting a bit (and making the clip that much longer) gets it in.</p>
+        <label>Catch the reaction<select id="reactDelay"><option value="0">End as chat calms down</option><option value="4">+ 2 sec after</option><option value="8">+ 4 sec after (recommended)</option><option value="12">+ 6 sec after</option></select></label>
+        <p class="mute small" style="margin:-4px 0 4px">It waits for chat to calm down, then clips from about 15 seconds before chat exploded to the end of the reaction (up to 60 sec). It also waits until the end to judge how big the moment was, and it gets pickier as it nears your max per stream, so the last clips go to the best moments. Clip length is the shortest it makes.</p>
         <label>Wait between clips of the same streamer<select id="cooldown"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option></select></label>
       </div>
     </section>
@@ -379,7 +379,7 @@ details ol{margin-top:6px}
 {
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const SENS_HINT = { chill: 'Only the biggest moments, when about 4× more people than usual react at once.', normal: 'Clear hype moments, when about 3× more people than usual react at once.', hyped: 'Catches smaller moments too. Expect more clips.' };
+const SENS_HINT = { chill: 'Only the biggest moments: about 4× more people than usual reacting, and bigger than 80% of that streamer’s chat spikes.', normal: 'Clear hype moments: about 3× more people than usual reacting, and bigger than 60% of that streamer’s chat spikes.', hyped: 'Catches smaller moments too: bigger than 40% of that streamer’s chat spikes. Expect more clips.' };
 let key = '';
 try { key = localStorage.getItem('acKey') || ''; } catch (e) {}
 const hk = location.hash.match(/key=([a-f0-9]+)/);
