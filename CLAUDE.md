@@ -2,6 +2,8 @@
 
 Turns gaming clips into vertical videos (TikTok, Shorts, Reels). Everything runs in the browser; videos never
 leave the device. Static site; pushing to `main` deploys right away, so work on a branch and open a pull request.
+**Merging:** the owner wants Claude to merge its own pull requests: test the change for bugs first (see Checking your work),
+then merge it (squash) and say it's live, with the PR link. Don't merge if a test fails or a check on the PR fails; say what's wrong instead.
 
 ## Layout
 - `index.html` — phone version (installable). `desktop.html` — computer version (Chrome).
