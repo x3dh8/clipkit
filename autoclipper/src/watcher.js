@@ -36,6 +36,12 @@ const SKIP_LABELS = { Gambling: 'gambling', SexualThemes: 'sexual themes' };
 const WARN_LABELS = { ViolentGraphic: 'graphic violence, so it may get age-restricted', DrugsIntoxication: 'drugs or drinking, so it may get age-restricted or limited ads', ProfanityVulgarity: 'heavy swearing, so it may get limited ads' };
 const GUARD_BAD = ['S3', 'S4', 'S5', 'S10', 'S11', 'S12']; // sex crimes, child safety, defamation, hate, self-harm, sexual
 const BAD_WORDS = /\b(stake\.com|stake\s*code|roobet|rollbit|gamdom|csgoempire|bet365|draftkings|fanduel|onlyfans|promo\s*code|use\s*code)\b/i;
+// Hype clips: chat reacts a few seconds after the moment (stream delay + reading + typing), and a clip needs
+// some setup before it. So the clip starts SETUP + LAG seconds before chat took off and ends when chat calms down.
+const LAG = 5, SETUP = 12, MAX_EPISODE = 40;
+// Only clip a spike if it beats this share of the streamer's own recent spikes (rises as the per-stream limit fills up)
+const PICKY = { chill: 0.8, normal: 0.6, hyped: 0.4 };
+const SPIKE_HIST = 60;
 const WEBHOOK_RE = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
 
 function json(data, status = 200) {
@@ -54,6 +60,8 @@ class ChannelStats {
     this.hypers = Array.from({ length: WINDOW }, () => null);
     this.askers = Array.from({ length: WINDOW }, () => null);
     this.agreers = Array.from({ length: WINDOW }, () => null);
+    this.voters = Array.from({ length: WINDOW }, () => null); // people typing just a number (polls, "type 1 in chat")
+    this.ep = null;
     this.baseA = null; this.baseU20 = null; this.lastA20 = 0;
     this.sec = 0; this.base = null; this.seen = 0; this.lastClip = 0; this.quietUntil = 0; this.lastU5 = 0; this.warmSum = 0;
   }
@@ -65,15 +73,16 @@ class ChannelStats {
   roll(now) {
     if (!this.sec) { this.sec = now; return; }
     for (let s = this.sec + 1; s <= now && s - this.sec <= WINDOW; s++) {
-      const i = s % WINDOW; this.n[i] = 0; this.h[i] = 0; this.c[i] = 0; this.tokens[i] = null; this.people[i] = null; this.hypers[i] = null; this.askers[i] = null; this.agreers[i] = null;
+      const i = s % WINDOW; this.n[i] = 0; this.h[i] = 0; this.c[i] = 0; this.tokens[i] = null; this.people[i] = null; this.hypers[i] = null; this.askers[i] = null; this.agreers[i] = null; this.voters[i] = null;
     }
     if (now > this.sec) this.sec = now;
   }
-  add(now, who, hypeTokens, isClip, agreeTokens = []) {
+  add(now, who, hypeTokens, isClip, agreeTokens = [], isVote = false) {
     this.roll(now);
     const i = now % WINDOW;
     this.n[i]++;
     (this.people[i] || (this.people[i] = new Set())).add(who);
+    if (isVote) (this.voters[i] || (this.voters[i] = new Set())).add(who);
     if (agreeTokens.length) {
       (this.agreers[i] || (this.agreers[i] = new Set())).add(who);
       const m = this.tokens[i] || (this.tokens[i] = new Map());
@@ -151,6 +160,7 @@ export class Watcher {
     this.live = (await this.st.get('live')) || {};
     this.key = (await this.st.get('key')) || null;
     this.lastDigest = (await this.st.get('lastDigest')) || '';
+    this.spikes = (await this.st.get('spikes')) || {}; // streamer id -> strengths of their recent chat spikes
     this.ytUsage = (await this.st.get('ytUsage')) || { day: '', units: 0 };
     this.lastQueue = (await this.st.get('lastQueue')) || '';
     this.queue = (await this.st.get('queue')) || null;
@@ -554,7 +564,8 @@ export class Watcher {
       if (allAgree || (clean.length <= 5 && STRONG_AGREE.test(t))) agree.push(t.toLowerCase());
     }
     const ph = text.match(AGREE_PHRASE); if (ph) agree.push(ph[0].toLowerCase());
-    st.add(Math.floor(this.now() / 1000), ev.chatter_user_id || login || Math.random(), hype, CLIP_RE.test(text), agree);
+    const vote = /^\s*\d{1,3}\s*$/.test(text); // "1", "2", "11": answering a poll or a "type 1 in chat"
+    st.add(Math.floor(this.now() / 1000), ev.chatter_user_id || login || Math.random(), hype, CLIP_RE.test(text), agree, vote);
   }
 
   tick() {
@@ -579,7 +590,7 @@ export class Watcher {
       const spiking = u5 > st.base * 1.5;
       st.base += (u5 - st.base) * (quiet ? 1 / 20 : spiking ? 1 / 900 : 1 / 120);
       if (talk) { const up = a20 > (st.baseA || 0) * 1.5; st.baseA += (a20 - st.baseA) * (quiet ? 1 / 20 : up ? 1 / 900 : 1 / 180); }
-      if (quiet) continue; // raid, gifted subs, etc.
+      if (quiet) { st.ep = null; continue; } // raid, gifted subs, etc.
       if (talk) {
         const T = TALK[this.cfg.sensitivity] || TALK.normal;
         if (a20 >= T.min && a20 >= Math.max(st.baseA, 1) * T.mult && a20 / Math.max(u20, 1) >= 0.2) {
@@ -588,16 +599,56 @@ export class Watcher {
           continue;
         }
       }
-      const base = Math.max(st.base, 1);
-      const fast = u5 >= S.min5 && u5 >= base * S.mult;
-      const hypeShare = u5 ? hp5 / u5 : 0;
-      const asked = ask10 >= 3 && u5 >= S.min5 / 2;
-      if (!((fast && (hypeShare >= 0.25 || u5 >= base * S.mult * 1.6)) || asked)) continue;
-      const why = asked && !fast ? `${ask10} people asked for a clip` : `${u5} people reacting at once (${(u5 / base).toFixed(1)}× normal)`;
-      // wait a few seconds so the reaction is in the clip too, and make it that much longer
-      const d = Math.max(0, Math.min(15, +this.cfg.reactDelay || 0));
-      this.tryClip(id, why, st.top(nowS - 1, 10), d ? Math.min(60, this.cfg.clipLen + d) : 0, d * 1000);
+      this.hypeTick(id, st, nowS, u5, S);
     }
+  }
+  // Hype mode: follow a whole chat spike from start to finish, then decide. Clipping at the first sign of a spike
+  // used up the per-stream limit on small bumps and cut long reactions off.
+  hypeTick(id, st, nowS, u5, S) {
+    const base = Math.max(st.base, 1), sec = (nowS - 1) % WINDOW;
+    let ep = st.ep;
+    if (ep && nowS - ep.last > 5) ep = st.ep = null; // lost track (reconnect): start over
+    if (!ep) {
+      if (u5 < base * 1.5 || u5 < S.min5 * 0.6) return;
+      // chat started taking off; the moment itself was a few seconds before the first fast second
+      let start = nowS - 1;
+      for (let k = 2; k <= 6; k++) { const i = (nowS - k + WINDOW) % WINDOW; if (st.people[i] && st.people[i].size * 5 >= base * 1.2) start = nowS - k; else break; }
+      ep = st.ep = { start, peak: 0, people: new Set(), hypers: new Set(), askers: new Set(), voters: new Set(), calm: 0 };
+      for (let s2 = start; s2 < nowS; s2++) { const i = s2 % WINDOW; for (const k of ['people', 'hypers', 'askers', 'voters']) if (st[k][i]) for (const x of st[k][i]) ep[k].add(x); }
+    }
+    for (const k of ['people', 'hypers', 'askers', 'voters']) if (st[k][sec]) for (const x of st[k][sec]) ep[k].add(x);
+    ep.last = nowS;
+    if (u5 > ep.peak) { ep.peak = u5; ep.top = st.top(nowS - 1, 10); }
+    ep.calm = u5 < base * 1.3 ? ep.calm + 1 : 0;
+    if (ep.calm < 4 && nowS - ep.start < MAX_EPISODE) return; // still going
+    st.ep = null;
+    this.judgeSpike(id, st, ep, nowS, base, S);
+  }
+  judgeSpike(id, st, ep, nowS, base, S) {
+    const s = this.cfg.streamers.find((x) => x.id === id); if (!s) return;
+    const ratio = ep.peak / base, people = ep.people.size, hypeShare = people ? ep.hypers.size / people : 0, asked = ep.askers.size;
+    const fast = ep.peak >= S.min5 && ratio >= S.mult;
+    if (!((fast && (hypeShare >= 0.25 || ratio >= S.mult * 1.6)) || (asked >= 3 && ep.peak >= S.min5 / 2))) return; // not a real spike
+    if (people && ep.voters.size / people >= 0.5) { this.addLog(`Skipped a ${s.name} chat spike: chat was voting or typing numbers.`); return; }
+    // how big, compared with this streamer's own spikes
+    const strength = Math.round((ratio * (0.6 + hypeShare) + Math.min(asked, 10) * 0.3) * 100) / 100;
+    const hist = this.spikes[id] || [];
+    const L = this.live[id], used = L ? this.clips.filter((c) => c.broadcaster_id === id && c.streamKey === L.since && !c.manual).length : 0;
+    const pick = PICKY[this.cfg.sensitivity] ?? PICKY.normal;
+    // pickier as the per-stream limit fills, so the last clips go to the best moments
+    const fill = Math.min(1, used / Math.max(1, this.cfg.maxPerStream)), need = pick + (0.9 - pick) * fill;
+    const beats = hist.length ? hist.filter((x) => x < strength).length / hist.length : 1;
+    hist.push(strength); if (hist.length > SPIKE_HIST) hist.splice(0, hist.length - SPIKE_HIST);
+    this.spikes[id] = hist; this.st.put('spikes', this.spikes);
+    if (hist.length > 8 && beats < need) return; // fine, but not one of their better moments
+    if (hist.length <= 8 && ratio < S.mult * (1 + fill)) return; // still learning this streamer: get stricter as clips get used
+    const why = (asked >= 3 && !fast ? `${asked} people asked for a clip` : `${people} people reacted (${ratio.toFixed(1)}× normal chat)`) +
+      (hist.length > 8 ? ` · bigger than ${Math.round(beats * 100)}% of ${s.name}'s chat spikes` : '');
+    // the clip covers a little setup before chat took off through the end of the reaction (Twitch allows 15 to 60 s)
+    const extra = Math.round(Math.max(0, Math.min(15, +this.cfg.reactDelay || 0)) / 2); // setting 0/4/8/12 = 0/2/4/6 s more after chat calms
+    const want = nowS - ep.start + LAG + SETUP + extra;
+    const duration = Math.max(15, Math.min(60, Math.max(want, this.cfg.clipLen)));
+    this.tryClip(id, why, ep.top || [], duration, extra * 1000, { exact: true, strength });
   }
   styleOf(id) { const s = this.cfg.streamers.find((x) => x.id === id); return (s && s.style) || 'hype'; }
   canClip(id) {
@@ -606,13 +657,13 @@ export class Watcher {
     if (this.now() - st.lastClip < this.cfg.cooldown * 1000) return false;
     return this.clips.filter((c) => c.broadcaster_id === id && c.streamKey === L.since).length < this.cfg.maxPerStream;
   }
-  tryClip(id, why, top, duration, delayMs) {
+  tryClip(id, why, top, duration, delayMs, opt = {}) {
     if (!this.canClip(id)) return;
     this.statsFor(id).lastClip = this.now();
     const s = this.cfg.streamers.find((x) => x.id === id);
-    if (s && s.style === 'talk') { duration = 60; delayMs = 0; }
+    if (s && s.style === 'talk') { duration = 60; delayMs = 0; opt = {}; }
     if (!s) return;
-    const go = () => this.createClip(s, why, top, false, duration).catch((e) => this.addLog(`Clip failed for ${s.name}: ${e.message}`));
+    const go = () => this.createClip(s, why, top, false, duration, opt).catch((e) => this.addLog(`Clip failed for ${s.name}: ${e.message}`));
     if (delayMs > 0) setTimeout(() => { if (this.live[id] && this.cfg.enabled) go(); }, delayMs); else go();
   }
   // When several different viewers clip within the last minute, something good just happened
@@ -624,6 +675,9 @@ export class Watcher {
       const fresh = (j.data || []).filter((c) => c.creator_id !== this.auth.userId && this.now() - Date.parse(c.created_at) < 75 * 1000);
       const people = new Set(fresh.map((c) => c.creator_id));
       if (people.size < 2) return;
+      // a live clip only reaches 60 s back, so it has to be quick or it misses the moment the viewers clipped
+      const newest = Math.max(...fresh.map((c) => Date.parse(c.created_at)));
+      if (this.now() - newest > 35 * 1000) return;
       // already clipped this moment ourselves? then don't make a second one
       const t = fresh.map((c) => Date.parse(c.created_at)).sort((a, b) => a - b)[Math.floor(fresh.length / 2)];
       if (this.clips.some((c) => c.broadcaster_id === id && Math.abs(c.at - t) < 100 * 1000)) return;
@@ -649,21 +703,23 @@ export class Watcher {
     for (const c of need) { const t0 = this.vodStart.get(c.video_id); if (t0) c.vod_offset = Math.max(0, (Date.parse(c.created_at) - t0) / 1000 - (c.duration || 30)); }
     return raw;
   }
-  async createClip(s, why, top, manual, duration) {
+  async createClip(s, why, top, manual, duration, opt = {}) {
     const L = this.live[s.id] || {};
     const title = (top && top.length ? `${top[0][0]} moment` : 'Hype moment').slice(0, 100);
-    const j = await this.helix('/clips', { method: 'POST', query: { broadcaster_id: s.id, duration: String(Math.max(duration || 0, this.cfg.clipLen)), title } });
+    // hype clips pass an exact length (setup + moment + reaction); everything else uses at least the chosen clip length
+    const len = opt.exact ? Math.max(15, Math.min(60, Math.round(duration))) : Math.max(duration || 0, this.cfg.clipLen);
+    duration = len;
+    const j = await this.helix('/clips', { method: 'POST', query: { broadcaster_id: s.id, duration: String(len), title } });
     const d = j.data && j.data[0];
     if (!d) throw new Error('Twitch did not return a clip.');
     const rec = { id: d.id, title, edit_url: d.edit_url, url: `https://clips.twitch.tv/${d.id}`, broadcaster_id: s.id, login: s.login, name: s.name,
-      at: this.now(), why, top: (top || []).map(([t, n]) => `${t} ×${n}`), game: L.game || '', streamTitle: L.title || '', streamKey: L.since || '', status: 'processing', manual: !!manual };
+      at: this.now(), why, duration: len, strength: opt.strength, top: (top || []).map(([t, n]) => `${t} ×${n}`), game: L.game || '', streamTitle: L.title || '', streamKey: L.since || '', status: 'processing', manual: !!manual };
     // where it is in the stream's VOD, so anyone can clip the same moment themselves (exact spot filled in later)
     try {
       const v = ((await this.helix('/videos', { query: { user_id: s.id, type: 'archive', first: '1' } })).data || [])[0];
-      const len = Math.max(duration || 0, this.cfg.clipLen);
       if (v && (!L.since || Math.abs(Date.parse(v.created_at) - Date.parse(L.since)) < 15 * 60 * 1000)) { rec.video = v.id; rec.vodOffset = Math.max(0, (rec.at - Date.parse(v.created_at)) / 1000 - len); rec.vodEst = true; }
     } catch (e) {}
-    if (L.since) rec.streamAt = Math.max(0, (rec.at - Date.parse(L.since)) / 1000 - Math.max(duration || 0, this.cfg.clipLen));
+    if (L.since) rec.streamAt = Math.max(0, (rec.at - Date.parse(L.since)) / 1000 - len);
     this.clips.unshift(rec); if (this.clips.length > 200) this.clips.length = 200;
     await this.st.put('clips', this.clips);
     this.addLog(`Clipped ${s.name}: ${why}.`);
