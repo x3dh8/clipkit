@@ -164,8 +164,9 @@ details ol{margin-top:6px}
 
   <section class="card" id="vKey" hidden>
     <h1>Enter your access key</h1>
-    <p class="mute">This auto clipper is already set up. Open the link from “Use on another device” on the phone you set it up on, or paste the key here.</p>
-    <div class="row"><input type="text" id="keyIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Access key"><button class="btn primary" id="keyGo">Go</button></div>
+    <p class="mute">This auto clipper is already set up. Where it already works (like Safari), go to <b>Use on another device</b>, tap <b>Copy my private link</b>, and paste the whole link here.</p>
+    <p class="mute small">On iPhone, an app saved to your home screen keeps its own storage, so it needs the link once even if Safari already has it.</p>
+    <div class="row"><input type="text" id="keyIn" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste your private link"><button class="btn primary" id="keyGo">Go</button></div>
     <div class="err" id="keyErr"></div>
   </section>
 
@@ -366,7 +367,7 @@ details ol{margin-top:6px}
 
     <section class="card">
       <h2>Use on another device</h2>
-      <p class="mute small">This link opens the auto clipper already signed in. Paste it into <b>ClipKit → Batch → Get clips from my auto clipper</b> to pull in clips from channels you edit. Keep it private: anyone with it can control your clipper.</p>
+      <p class="mute small">This link opens the auto clipper already signed in. Paste it into <b>ClipKit → Batch → Get clips from my auto clipper</b> to pull in clips from channels you edit, or into a home screen copy that asks for a key. Keep it private: anyone with it can control your clipper.</p>
       <button class="btn wide" id="copyLink">Copy my private link</button>
       <button class="btn wide" id="logout" style="margin-top:8px">Disconnect Twitch</button>
     </section>
@@ -383,7 +384,11 @@ const SENS_HINT = { chill: 'Only the biggest moments: about 4× more people than
 let key = '';
 try { key = localStorage.getItem('acKey') || ''; } catch (e) {}
 const hk = location.hash.match(/key=([a-f0-9]+)/);
-if (hk) { key = hk[1]; try { localStorage.setItem('acKey', key); } catch (e) {} history.replaceState(null, '', location.pathname); }
+if (hk) { key = hk[1]; try { localStorage.setItem('acKey', key); } catch (e) {} }
+// Keep the key in the page's address once it works, so "Add to Home Screen" saves an icon that's already signed in
+// (on iPhone the home screen copy has its own storage and can't see Safari's).
+function keepKeyInUrl() { if (key && location.hash !== '#key=' + key) history.replaceState(null, '', location.pathname + '#key=' + key); }
+function dropKeyFromUrl() { if (location.hash) history.replaceState(null, '', location.pathname); }
 let S = null, pollT = null, notes = {};
 // Update only what changed, so pictures and bars don't blink every refresh
 function morph(a, b) {
@@ -415,8 +420,9 @@ function clock(t) { return new Date(t).toLocaleTimeString([], { hour: 'numeric',
 async function refresh() {
   let s;
   try { s = await api('/api/state'); }
-  catch (e) { if (e.status === 401) { show('#vKey'); setPill('Locked'); return; } setPill('Offline'); return; }
+  catch (e) { if (e.status === 401) { dropKeyFromUrl(); show('#vKey'); setPill('Locked'); return; } setPill('Offline'); return; }
   if (s.unclaimed) { show('#vClaim'); setPill('Not set up'); return; }
+  keepKeyInUrl();
   S = s;
   if (!s.connected) { show('#vConnect'); $('#connectMsg').textContent = s.broken ? 'Your Twitch sign-in expired. Connect again to keep clipping.' : 'Clips get made on your account, the same as tapping Clip yourself.'; setPill('Not connected'); return; }
   show('#vMain'); render();
@@ -471,7 +477,22 @@ $('#saveCid').onclick = async () => {
   try { const j = await api('/api/setup', { clientId: $('#cid').value }); key = j.key; try { localStorage.setItem('acKey', key); } catch (e) {} refresh(); }
   catch (e) { $('#claimErr').textContent = e.message; }
 };
-$('#keyGo').onclick = () => { key = $('#keyIn').value.trim(); try { localStorage.setItem('acKey', key); } catch (e) {} refresh(); };
+// Accepts the whole private link or just the key, and says so when it doesn't work
+async function useKey() {
+  const v = $('#keyIn').value.trim(), m = v.match(/key=([a-f0-9]+)/i) || v.match(/^([a-f0-9]{20,})$/i);
+  $('#keyErr').textContent = '';
+  if (!m) { $('#keyErr').textContent = v ? "That isn't the private link. Copy it again from Use on another device." : 'Paste your private link first.'; return; }
+  const b = $('#keyGo'); b.disabled = true; b.textContent = '…';
+  try {
+    const r = await fetch('/api/state', { headers: { 'x-clipkit-key': m[1].toLowerCase() } });
+    if (r.status === 401) { $('#keyErr').textContent = "That key didn't work. Copy the link again from Use on another device."; return; }
+    key = m[1].toLowerCase(); try { localStorage.setItem('acKey', key); } catch (e) {}
+    $('#keyIn').value = ''; refresh();
+  } catch (e) { $('#keyErr').textContent = "Couldn't reach your auto clipper. Check your connection and try again."; }
+  finally { b.disabled = false; b.textContent = 'Go'; }
+}
+$('#keyGo').onclick = useKey;
+$('#keyIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') useKey(); });
 let devPoll = null;
 $('#connectBtn').onclick = async () => {
   $('#connectErr').textContent = ''; clearTimeout(devPoll);
