@@ -1,6 +1,8 @@
 // ClipKit Auto Clipper: one Durable Object that watches Twitch chat for the
 // streamers you pick and makes a clip when chat suddenly explodes.
 
+import { RISE_EVERY, RISE_BANDS, RISE_LANGS, JUST_CHATTING, emptyRise, rankRising, startRising, stepRising, enrichRising } from './rising.js';
+
 const API = 'https://api.twitch.tv/helix';
 const ID = 'https://id.twitch.tv/oauth2';
 const EVENTSUB_WS = 'https://eventsub.wss.twitch.tv/ws';
@@ -29,7 +31,7 @@ const BOTS = new Set(['nightbot', 'streamelements', 'moobot', 'fossabot', 'strea
 // How long to ignore chat after events that make chat explode for reasons other than gameplay
 const QUIET = { raid: 90, unraid: 30, sub_gift: 20, community_sub_gift: 45, gift_paid_upgrade: 15, prime_paid_upgrade: 10, pay_it_forward: 15, sub: 8, resub: 8, bits_badge_tier: 15, charity_donation: 20, announcement: 20, watch_streak: 5 };
 
-const defaultCfg = () => ({ clientId: '', enabled: true, streamers: [], sensitivity: 'normal', clipLen: 30, maxPerStream: 5, cooldown: 120, discord: '', alerts: true, digestOn: false, digestHour: 8, tz: 'America/Denver', ytKey: '', postsHook: '', queueOn: false, queueHour: 13, queueCount: 8, reactDelay: 8, ytChannel: '' });
+const defaultCfg = () => ({ clientId: '', enabled: true, streamers: [], sensitivity: 'normal', clipLen: 30, maxPerStream: 5, cooldown: 120, discord: '', alerts: true, digestOn: false, digestHour: 8, tz: 'America/Denver', ytKey: '', postsHook: '', queueOn: false, queueHour: 13, queueCount: 8, reactDelay: 8, ytChannel: '', riseOn: true, riseGames: [JUST_CHATTING], riseBand: 'mid', riseLang: 'en' });
 // YouTube rules the daily queue checks against (games/labels from Twitch)
 const SKIP_GAMES = { 'slots': 'gambling', 'virtual casino': 'gambling', 'casino': 'gambling', 'music': 'copyrighted music', 'djs': 'copyrighted music' };
 const SKIP_LABELS = { Gambling: 'gambling', SexualThemes: 'sexual themes' };
@@ -155,6 +157,7 @@ export class Watcher {
     this.lastQueue = (await this.st.get('lastQueue')) || '';
     this.queue = (await this.st.get('queue')) || null;
     this.results = (await this.st.get('results')) || null;
+    this.rise = (await this.st.get('rise')) || emptyRise();
   }
 
   now() { return Date.now(); }
@@ -268,6 +271,9 @@ export class Watcher {
         return json({ ok: true });
       }
       if (path === '/api/youtube') return json(await this.youtube(url.searchParams));
+      if (path === '/api/rising') return json(await this.rising());
+      if (path === '/api/rising/check' && method === 'POST') { await this.maybeRise(true, 25); return json(await this.rising()); }
+      if (path === '/api/rising/config' && method === 'POST') return json(await this.riseConfig(body));
       if (path === '/api/streamers/check-editor' && method === 'POST') {
         const s = this.cfg.streamers.find((x) => x.id === body.id); if (!s) return json({ error: 'Unknown streamer' }, 400);
         return json({ editor: await this.checkEditor(s) });
@@ -429,6 +435,8 @@ export class Watcher {
     catch (e) { this.addLog('Morning picks failed: ' + e.message); }
     try { await this.maybeQueue(); }
     catch (e) { this.addLog('Daily queue failed: ' + e.message); }
+    try { await this.maybeRise(); }
+    catch (e) { this.addLog('Rising streamers check failed: ' + e.message); }
     finally { await this.st.setAlarm(this.now() + (anyLive ? 30000 : 60000)); }
   }
   async cycle() {
@@ -749,6 +757,59 @@ export class Watcher {
   }
 
 
+  /* ---------------- Rising streamers (see rising.js) ---------------- */
+  riseReady() { return !!(this.cfg.riseOn && this.auth && !this.auth.broken && this.cfg.clientId); }
+  // Start a check when one is due, and move the current one along by up to `budget` Twitch requests.
+  async maybeRise(force, budget = 12) {
+    if (!this.riseReady()) return false;
+    if (this.risePending) return this.risePending;
+    if (!this.rise.job) {
+      if (this.now() - this.rise.sampledAt < (force ? 2 * 60 * 1000 : RISE_EVERY)) return false;
+      startRising(this);
+    }
+    this.risePending = stepRising(this, budget).finally(() => { this.risePending = null; });
+    return this.risePending;
+  }
+  // Top 3 growing streamers for the morning message, once there are a few days of history
+  riseDigest() {
+    if (!this.riseReady() || !this.rise.firstAt || this.now() - this.rise.firstAt < 2 * 86400000) return null;
+    const top = rankRising(this.rise, { skip: new Set(this.cfg.streamers.map((s) => s.id)), band: RISE_BANDS[this.cfg.riseBand] || RISE_BANDS.mid, now: this.now(), today: this.localNow().day, limit: 3 })
+      .filter((x) => !x.early && x.score > 0);
+    if (!top.length) return null;
+    return { title: '📈 Rising streamers', color: 0x3ddc84, description: top.map((x) => `**[${x.name}](https://twitch.tv/${x.login})** · ${x.game || ''} · ~${numFmt(x.avg)} viewers\n${x.reasons.map((r) => r.text).join(' · ') || 'Growing'}`).join('\n\n').slice(0, 1500) };
+  }
+  async rising() {
+    const c = this.cfg, band = RISE_BANDS[c.riseBand] || RISE_BANDS.mid;
+    const settings = { on: c.riseOn, games: c.riseGames || [], band: c.riseBand, lang: c.riseLang };
+    if (!this.riseReady()) return { settings, list: [], note: c.riseOn ? 'Connect Twitch on the Auto clips tab first.' : 'Rising streamers is off.' };
+    if (!this.rise.sampledAt && !this.rise.job) { try { await this.maybeRise(true, 25); } catch (e) { return { settings, list: [], note: 'Twitch check failed: ' + e.message }; } }
+    const opts = { skip: new Set(c.streamers.map((s) => s.id)), band, now: this.now(), today: this.localNow().day };
+    await enrichRising(this, rankRising(this.rise, { ...opts, limit: 30 }), 15);
+    const list = rankRising(this.rise, { ...opts, limit: 30 });
+    const days = this.rise.firstAt ? Math.floor((this.now() - this.rise.firstAt) / 86400000) : 0;
+    return { settings, list, sampledAt: this.rise.sampledAt, checking: !!this.rise.job, firstAt: this.rise.firstAt, days, tracking: Object.keys(this.rise.ch).length };
+  }
+  async riseConfig(b) {
+    const c = this.cfg; let games = (c.riseGames || []).slice();
+    if (typeof b.on === 'boolean') c.riseOn = b.on;
+    if (b.band in RISE_BANDS) c.riseBand = b.band;
+    if (RISE_LANGS.includes(b.lang)) c.riseLang = b.lang;
+    if (b.removeGame) games = games.filter((g) => g.id !== String(b.removeGame));
+    if (b.addGame) {
+      const name = String(b.addGame).trim().slice(0, 80);
+      if (games.length >= 8) throw new Error('You can follow up to 8 categories.');
+      let g = await this.helix('/games', { query: { name } }).then((j) => j.data && j.data[0]).catch(() => null);
+      if (!g) g = await this.helix('/search/categories', { query: { query: name, first: '1' } }).then((j) => j.data && j.data[0]).catch(() => null);
+      if (!g) throw new Error(`Couldn't find a Twitch category called ${name}.`);
+      if (!games.some((x) => x.id === g.id)) games.push({ id: g.id, name: g.name });
+    }
+    const changed = JSON.stringify(games) !== JSON.stringify(c.riseGames) || b.band !== undefined || b.lang !== undefined;
+    c.riseGames = games; await this.st.put('cfg', c);
+    if (changed && c.riseOn) { this.rise.sampledAt = 0; delete this.rise.job; try { await this.maybeRise(true, 20); } catch (e) {} } // look again with the new settings
+    return this.rising();
+  }
+
+
   /* ---------------- Discord ---------------- */
   async discord(payload, hook) {
     const url = hook || this.cfg.discord;
@@ -820,6 +881,8 @@ export class Watcher {
       return { title: `${m.score} · ${c.title}`.slice(0, 250), url: c.url, color: 0xffd23f, description: `**${c.broadcaster_name}** · ${m.why.join(' · ') || numFmt(m.views) + ' views'}${vod}`, thumbnail: c.thumbnail_url ? { url: c.thumbnail_url } : undefined };
     });
     const mineLine = mine.length ? `\nYour auto clipper made **${mine.length}** clip${mine.length === 1 ? '' : 's'} overnight. Open the page to download ${mine.length === 1 ? 'it' : 'them'}.` : '';
+    const rise = this.riseDigest();
+    if (rise) embeds.push(rise);
     await this.discord({ content: `**${head}:**${mineLine}`, embeds });
     this.addLog(`Sent ${picks.length} morning pick${picks.length === 1 ? '' : 's'} to Discord.`);
     return { ok: true, picks: picks.length };

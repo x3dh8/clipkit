@@ -84,8 +84,8 @@ input[type=text],select{background:var(--panel2);border:1px solid var(--line);bo
 .log li:first-child{border-top:0}
 .log time{color:var(--mute);font-variant-numeric:tabular-nums;font-size:12.5px}
 .empty{color:var(--mute);text-align:center;padding:14px 6px;font-size:14px}
-.tabs{display:grid;grid-template-columns:1fr 1fr 1fr;background:var(--panel2);border-radius:12px;padding:3px;gap:3px;margin-top:14px}
-.tabs button{border:0;background:none;border-radius:10px;padding:10px;min-height:44px;color:var(--mute);font-weight:600;cursor:pointer}
+.tabs{display:grid;grid-template-columns:repeat(4,1fr);background:var(--panel2);border-radius:12px;padding:3px;gap:3px;margin-top:14px}
+.tabs button{border:0;background:none;border-radius:10px;padding:10px 4px;min-height:44px;font-size:14px;white-space:nowrap;color:var(--mute);font-weight:600;cursor:pointer}
 .tabs button.on{background:#3a3e47;color:var(--ink)}
 .tr{display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .tr:first-child{border-top:0}
@@ -116,6 +116,17 @@ details ol{margin-top:6px}
 .style button.on{background:#3a3e47;color:var(--ink)}
 .edtag{font-size:10.5px;font-weight:800;letter-spacing:.03em;padding:2px 6px;border-radius:4px;background:rgba(61,220,132,.16);color:var(--ok)}
 .edcheck{background:none;border:0;color:#7cc4ff;font-size:12px;padding:4px 0;cursor:pointer;min-height:28px}
+.rs{display:grid;grid-template-columns:44px minmax(0,1fr);gap:10px;padding:12px 0;border-top:1px solid var(--line)}
+.rs:first-child{border-top:0}
+.rs img,.rs .av{width:44px;height:44px;border-radius:50%;background:var(--panel2);display:block}
+.rs b{display:flex;align-items:center;gap:6px;font-size:15px;flex-wrap:wrap}
+.rs small{display:block;color:var(--mute);font-size:12.5px}
+.rs .acts{margin-top:8px;flex-wrap:wrap}
+.rs .rank{color:var(--mute);font-weight:600;font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}
+.chips span{display:inline-flex;align-items:center;gap:4px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:3px 4px 3px 11px;font-size:13px}
+.chips span button{border:0;background:none;color:var(--mute);min-width:28px;min-height:28px;cursor:pointer;font-size:14px}
+.chips .sug{background:none;border:1px dashed var(--line);border-radius:999px;color:#7cc4ff;font-size:13px;padding:4px 11px;min-height:32px;cursor:pointer}
 .ytc{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:14px}
 .ytc:first-child{border-top:0}
 .ytc .n{color:var(--mute);font-weight:700;text-align:center}
@@ -172,7 +183,7 @@ details ol{margin-top:6px}
   </section>
 
   <div id="vMain" hidden>
-    <div class="tabs" id="tabs"><button data-t="auto" class="on">Auto clips</button><button data-t="trend">Trending</button><button data-t="yt">YouTube</button></div>
+    <div class="tabs" id="tabs"><button data-t="auto" class="on">Auto clips</button><button data-t="trend">Trending</button><button data-t="yt">YouTube</button><button data-t="rise">Rising</button></div>
     <div id="tYT" hidden>
       <section class="card" id="ytSetup" hidden>
         <h2>See what clippers post on YouTube</h2>
@@ -206,6 +217,26 @@ details ol{margin-top:6px}
           <button class="btn wide" id="ytForget" style="margin-top:12px">Remove YouTube key</button>
         </section>
       </div>
+    </div>
+    <div id="tRise" hidden>
+      <section class="card">
+        <h2>Find streamers who are blowing up</h2>
+        <p class="mute small">Every 30 minutes it checks who's live in your categories and keeps track of their viewers and followers. Streamers growing fast have fewer clippers on them, so your clips stand out.</p>
+        <div class="lbl">Categories</div>
+        <div class="chips" id="rGames"></div>
+        <div class="row"><input type="text" id="rGameIn" placeholder="Add a category, like Valorant" autocomplete="off"><button class="btn primary" id="rGameAdd">Add</button></div>
+        <div class="chips" id="rSug" style="margin-top:8px"></div>
+        <div class="lbl" style="margin-top:6px">Size</div>
+        <div class="seg" id="rBand"><button data-v="small">Small<br><span class="small mute">50–1K</span></button><button data-v="mid">Medium<br><span class="small mute">500–10K</span></button><button data-v="any">Any<br><span class="small mute">50–30K</span></button></div>
+        <div class="grid2"><label>Language<select id="rLang"><option value="en">English</option><option value="es">Spanish</option><option value="pt">Portuguese</option><option value="fr">French</option><option value="de">German</option><option value="it">Italian</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="ru">Russian</option><option value="tr">Turkish</option><option value="any">Any</option></select></label>
+        <label>Tracking<span class="switch" style="min-height:44px"><span class="mute small" id="rOnLbl">On</span><input type="checkbox" class="tog" id="rOn" aria-label="Rising streamers on or off"></span></label></div>
+        <p class="mute small" style="margin-top:10px" id="rStatus"></p>
+      </section>
+      <section class="card">
+        <h2>Rising <span class="n" id="rCount"></span><button class="btn mini" id="rCheck" style="margin-left:auto">Check now</button></h2>
+        <div id="rList"><div class="empty">Loading…</div></div>
+        <button class="btn wide" id="rUnhide" hidden>Show the streamers I hid</button>
+      </section>
     </div>
     <div id="tTrend" hidden>
       <section class="card">
@@ -538,7 +569,8 @@ const vodTime = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s 
 $('#tabs').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return; tab = b.dataset.t;
   for (const x of $('#tabs').children) x.classList.toggle('on', x === b);
-  $('#tTrend').hidden = tab !== 'trend'; $('#tAuto').hidden = tab !== 'auto'; $('#tYT').hidden = tab !== 'yt';
+  $('#tTrend').hidden = tab !== 'trend'; $('#tAuto').hidden = tab !== 'auto'; $('#tYT').hidden = tab !== 'yt'; $('#tRise').hidden = tab !== 'rise';
+  if (tab === 'rise') rLoad();
   if (tab === 'trend' && !tData) loadTrend();
   if (tab === 'yt') ytOpen();
 };
@@ -683,7 +715,7 @@ $('#digestNow').onclick = async () => {
 };
 
 /* ---------- YouTube tab ---------- */
-let ytData = null, ytScope = 'streamers';
+let ytData = null, ytScope = 'streamers', ytReq = 0;
 function ytOpen() {
   const has = S && S.cfg.yt;
   $('#ytSetup').hidden = !!has; $('#ytMain').hidden = !has;
@@ -710,9 +742,11 @@ $('#ytRefresh').onclick = () => ytLoad();
 async function ytLoad() {
   if (ytScope === 'search' && !$('#ytQ').value.trim()) return;
   $('#ytList').innerHTML = '<div class="empty">Searching YouTube…</div>';
+  const my = ++ytReq;
   try {
     const qs = new URLSearchParams({ scope: ytScope, range: $('#ytRange').value, q: $('#ytQ').value.trim() });
     const r = await fetch('/api/youtube?' + qs, { headers: { 'x-clipkit-key': key } }); const j = await r.json();
+    if (my !== ytReq) return; // a newer search started
     if (!r.ok) throw new Error(j.error || 'Could not load YouTube.');
     if (j.needKey) { ytOpen(); return; }
     ytData = j; ytRender();
@@ -736,6 +770,59 @@ function ytRender() {
   $('#ytList').innerHTML = list.slice(0, 60).map((v) => `<div class="tr"><div class="thumb" style="background-image:url('${esc(v.thumb)}')"><span>${v.secs}s</span></div><div><b>${esc(v.title)}</b><small>${esc(v.channel)}${ytScope === 'streamers' ? ' · about ' + esc(v.about) : ''}</small><small><span class="hot">${num(v.perHour)}/hour</span>${med && v.perHour >= med * 3 && v.perHour >= 500 ? '<span class="boom">BLOWING UP</span>' : ''} · ${num(v.views)} views · ${num(v.likes)} likes · ${ago(Date.parse(v.published))}</small><div class="acts"><a class="btn mini" href="${esc(v.url)}" target="_blank" rel="noopener">Watch</a><button class="btn mini" data-ythide="${esc(v.id)}">Hide</button></div></div></div>`).join('');
 }
 $('#ytList').onclick = (e) => { const b = e.target.closest('[data-ythide]'); if (!b) return; hidden.add('yt' + b.dataset.ythide); saveHidden(); ytRender(); };
+
+/* ---------- Rising streamers tab ---------- */
+let rData = null, rBusy = false;
+async function rLoad(path, body) {
+  if (rBusy) return; rBusy = true;
+  if (!rData) $('#rList').innerHTML = '<div class="empty">Checking who\'s live… (first time takes about 10 seconds)</div>';
+  try { rData = await api(path || '/api/rising', body); rRender(); }
+  catch (e) { toast(e.message); if (!rData) $('#rList').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  finally { rBusy = false; $('#rCheck').disabled = false; }
+}
+function rRender() {
+  const d = rData; if (!d) return;
+  const st = d.settings;
+  setHTML($('#rGames'), (st.games.length ? st.games : [{ id: '', name: 'Just Chatting' }]).map((g) => `<span>${esc(g.name)}${g.id && st.games.length > 1 ? `<button data-rmgame="${esc(g.id)}" aria-label="Remove ${esc(g.name)}">✕</button>` : ''}</span>`).join(''));
+  const have = new Set(st.games.map((g) => g.name.toLowerCase()));
+  const sug = [...new Set((S ? S.streamers : []).map((x) => x.game).filter((g) => g && !have.has(g.toLowerCase())))].slice(0, 4);
+  setHTML($('#rSug'), sug.length ? sug.map((g) => `<button class="sug" data-addgame="${esc(g)}">+ ${esc(g)}</button>`).join('') : '');
+  for (const b of $('#rBand').children) b.classList.toggle('on', b.dataset.v === st.band);
+  $('#rLang').value = st.lang; $('#rOn').checked = st.on; $('#rOnLbl').textContent = st.on ? 'On' : 'Off';
+  $('#rStatus').textContent = d.note ? d.note : `Tracking ${d.tracking} channels · ${d.checking ? 'checking now, the list fills in over the next few minutes' : 'last checked ' + (d.sampledAt ? ago(d.sampledAt) : 'never')} · ` +
+    (d.days >= 3 ? `${d.days} days of history.` : `growth numbers get good after about 3 days of history (${d.days ? d.days + ' so far' : 'started today'}). Until then it ranks by early signs.`);
+  const list = (d.list || []).filter((x) => !hidden.has('rise' + x.id));
+  $('#rCount').textContent = list.length ? String(list.length) : '';
+  $('#rUnhide').hidden = !(d.list || []).some((x) => hidden.has('rise' + x.id));
+  if (!list.length) { $('#rList').innerHTML = `<div class="empty">${esc(d.note || 'Nobody yet. Try another category or size, or check back after the next check.')}</div>`; return; }
+  $('#rList').innerHTML = list.map((x, i) => `<div class="rs">${x.avatar ? `<img src="${esc(x.avatar)}" alt="" loading="lazy">` : '<span class="av"></span>'}<div>
+    <b><span class="rank">${i + 1}</span> ${esc(x.name)} ${x.live ? `<span class="badge">LIVE ${num(x.viewers)}</span>` : '<span class="badge off">OFF</span>'}</b>
+    <small>${esc(x.game || '')} · usually ${num(x.avg)} viewers${x.followers != null ? ' · ' + num(x.followers) + ' followers' : ''}</small>
+    <div class="why">${x.reasons.length ? x.reasons.map((r) => `<em class="${r.top ? 'top' : ''}">${esc(r.text)}</em>`).join('') : `<em>${x.early ? 'New: watching how they grow' : 'Steady'}</em>`}</div>
+    ${x.clips && x.clips.top ? `<small style="margin-top:5px">Top clip this week: <a href="${esc(x.clips.top.url)}" target="_blank" rel="noopener">${esc(x.clips.top.title)}</a> · ${num(x.clips.top.views)} views</small>` : ''}
+    <div class="acts"><button class="btn mini primary" data-rwatch="${esc(x.login)}">+ Watch</button><a class="btn mini" href="https://www.twitch.tv/${esc(x.login)}" target="_blank" rel="noopener">Twitch</a><button class="btn mini" data-ryt="${esc(x.name)}">Who clips them?</button><button class="btn mini" data-rhide="${esc(x.id)}" aria-label="Hide ${esc(x.name)}">Hide</button></div>
+  </div></div>`).join('');
+}
+async function rAddGame(name) { if (!name) return; $('#rGameAdd').disabled = true; await rLoad('/api/rising/config', { addGame: name }); $('#rGameAdd').disabled = false; $('#rGameIn').value = ''; }
+$('#rGameAdd').onclick = () => rAddGame($('#rGameIn').value.trim());
+$('#rGameIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') rAddGame($('#rGameIn').value.trim()); });
+$('#rSug').onclick = (e) => { const b = e.target.closest('[data-addgame]'); if (b) rAddGame(b.dataset.addgame); };
+$('#rGames').onclick = (e) => { const b = e.target.closest('[data-rmgame]'); if (b) rLoad('/api/rising/config', { removeGame: b.dataset.rmgame }); };
+$('#rBand').onclick = (e) => { const b = e.target.closest('button'); if (b) rLoad('/api/rising/config', { band: b.dataset.v }); };
+$('#rLang').onchange = (e) => rLoad('/api/rising/config', { lang: e.target.value });
+$('#rOn').onchange = (e) => rLoad('/api/rising/config', { on: e.target.checked });
+$('#rCheck').onclick = (e) => { e.target.disabled = true; rLoad('/api/rising/check', {}); };
+$('#rUnhide').onclick = () => { for (const x of rData.list) hidden.delete('rise' + x.id); saveHidden(); rRender(); };
+$('#rList').onclick = async (e) => {
+  const w = e.target.closest('[data-rwatch]'), y = e.target.closest('[data-ryt]'), h = e.target.closest('[data-rhide]');
+  if (h) { hidden.add('rise' + h.dataset.rhide); saveHidden(); rRender(); return; }
+  if (y) { $('#ytScope [data-v="search"]').click(); $('#ytQ').value = y.dataset.ryt; $('#tabs [data-t="yt"]').click(); window.scrollTo(0, 0); return; }
+  if (w) {
+    w.disabled = true;
+    try { await api('/api/streamers/add', { login: w.dataset.rwatch }); toast(`Added. The auto clipper watches ${w.dataset.rwatch} now.`); await refresh(); rLoad(); }
+    catch (err) { toast(err.message); w.disabled = false; }
+  }
+};
 
 /* ---------- Daily video queue ---------- */
 $('#pqSave').onclick = async () => {

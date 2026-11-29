@@ -16,6 +16,8 @@ leave the device. Static site; pushing to `main` deploys right away, so work on 
 - `drawFrameAt(src, t)` draws one output frame for any time; keep it in step with `draw()` when changing overlays.
 - `autoclipper/` — separate Cloudflare Worker (Durable Object `Watcher`) that watches Twitch chat and makes clips.
   Deployed with root directory `autoclipper`.
+  `autoclipper/src/rising.js` is the Rising streamers tab (viewer/follower history and ranking). On the free plan a
+  Worker run may make only 50 outside requests, so long jobs there are split into budgeted steps.
 
 ## Rules
 - **Offline cache:** `sw.js` caches the app under `CACHE` (for example `clipkit-v18`). Bump it whenever you change
