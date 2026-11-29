@@ -2074,8 +2074,135 @@ function expStatus(text, p) {
 }
 $('#cancelBtn').onclick = () => { cancelReq = true; };
 $('#fps').onchange = $('#quality').onchange = saveStyle;
+/* ---------- fast export ----------
+   Reads the clip's frames straight from the file and encodes them as fast as the device can
+   (WebCodecs, through Mediabunny in vendor/), instead of playing the video in real time while recording.
+   Returns { blob, ext } when done, 'cancelled' if Cancel was tapped, or null when this browser or
+   file can't use it, so the caller falls back to the real-time recorder. */
+let MB = null;
+const FAST_CANCEL = new Error('cancelled');
+function drawFrameAt(src, t) {
+  renderVideo(ctx, src, S.layout, 1);
+  coverTwitchCaps(ctx);
+  if (S.cap.on) drawCapsOn(ctx, S.groups, t);
+  if (S.hook.text.trim() && (S.hook.when === 'all' || t - S.inT < 3.2)) drawHook(ctx, S.hook.text.trim(), S.hook);
+}
+function audioSlice(buf, a, b) {
+  const out = new AudioBuffer({ length: b - a, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate });
+  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(a, b), c);
+  return out;
+}
+async function fastExport(fps, bitrate, onProgress) {
+  if (!window.VideoEncoder || !window.VideoDecoder || !window.AudioBuffer) return null;
+  try { MB = MB || await import('./vendor/mediabunny.js'); } catch (e) { return null; }
+  const input = new MB.Input({ source: new MB.BlobSource(S.file), formats: [MB.MP4, MB.QTFF, MB.MATROSKA, MB.WEBM] });
+  let output = null;
+  try {
+    const vt = await input.getPrimaryVideoTrack();
+    if (!vt || !(await vt.canDecode())) return null;
+    if (!(await MB.canEncodeVideo('avc', { width: OW, height: OH, bitrate }))) return null;
+    // Sound: AAC (what phones, OBS and Twitch record) is copied across untouched, which works in every
+    // browser and keeps full quality. Anything else is re-encoded to AAC if this browser can.
+    const at = await input.getPrimaryAudioTrack(); // null when the clip has no sound
+    let audio = null;
+    if (at) {
+      if ((await at.getCodec()) === 'aac') audio = 'copy';
+      else if ((await at.canDecode()) && (await MB.canEncodeAudio('aac', { numberOfChannels: await at.getNumberOfChannels(), sampleRate: await at.getSampleRate(), bitrate: 192000 }))) audio = 'encode';
+      else return null; // never drop the sound; the recorder can handle it
+    }
+
+    output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new MB.BufferTarget() });
+    const vsrc = new MB.CanvasSource(cv, { codec: 'avc', bitrate, keyFrameInterval: 2 });
+    output.addVideoTrack(vsrc, { frameRate: fps });
+    const asrc = audio === 'copy' ? new MB.EncodedAudioPacketSource('aac') : audio === 'encode' ? new MB.AudioBufferSource({ codec: 'aac', bitrate: 192000 }) : null;
+    if (asrc) output.addAudioTrack(asrc);
+    await output.start();
+
+    const inT = S.inT, outT = S.outT, n = Math.max(1, Math.round((outT - inT) * fps));
+    const times = Array.from({ length: n }, (_, i) => inT + i / fps);
+    let vDone = 0, aDone = at ? 0 : 1;
+    const report = () => onProgress(at ? vDone * 0.9 + aDone * 0.1 : vDone);
+
+    const doVideo = async () => {
+      const sink = new MB.CanvasSink(vt, { poolSize: 2 });
+      let i = 0, last = null;
+      for await (const fr of sink.canvasesAtTimestamps(times)) {
+        if (cancelReq) throw FAST_CANCEL;
+        if (fr) { last = fr.canvas; last.readyState = 4; last.videoWidth = last.width; last.videoHeight = last.height; }
+        drawFrameAt(last, times[i]);
+        await vsrc.add(i / fps, 1 / fps);
+        i++; vDone = i / n; report();
+      }
+    };
+    const copyAudio = async () => {
+      const sink = new MB.EncodedPacketSink(at), cfg = await at.getDecoderConfig();
+      const start = (await sink.getPacket(inT)) || (await sink.getFirstPacket());
+      let first = true;
+      for await (const pkt of sink.packets(start || undefined)) {
+        if (cancelReq) throw FAST_CANCEL;
+        if (pkt.timestamp >= outT) break;
+        if (pkt.timestamp < inT - 1e-6) continue; // starts a few ms before the trim point
+        await asrc.add(pkt.clone({ timestamp: pkt.timestamp - inT }), first ? { decoderConfig: cfg } : undefined);
+        first = false;
+        aDone = Math.min(1, (pkt.timestamp - inT) / (outT - inT)); report();
+      }
+      aDone = 1;
+    };
+    const doAudio = async () => {
+      if (!asrc) return;
+      if (audio === 'copy') return copyAudio();
+      const sink = new MB.AudioBufferSink(at);
+      let pos = inT; // how far the sound we've written reaches, in source time
+      for await (const { buffer, timestamp } of sink.buffers(inT, outT)) {
+        if (cancelReq) throw FAST_CANCEL;
+        const r = buffer.sampleRate;
+        if (timestamp - pos > 0.01) { // a gap in the source sound: fill it with silence
+          await asrc.add(new AudioBuffer({ length: Math.round((timestamp - pos) * r), numberOfChannels: buffer.numberOfChannels, sampleRate: r }));
+          pos = timestamp;
+        }
+        const a = Math.max(0, Math.round((pos - timestamp) * r)), b = Math.min(buffer.length, Math.round((outT - timestamp) * r));
+        if (b <= a) continue;
+        await asrc.add(audioSlice(buffer, a, b));
+        pos = timestamp + b / r;
+        aDone = Math.min(1, (pos - inT) / (outT - inT)); report();
+      }
+    };
+    await Promise.all([doVideo(), doAudio()]);
+    await output.finalize();
+    return { blob: new Blob([output.target.buffer], { type: 'video/mp4' }), ext: 'mp4' };
+  } catch (e) {
+    if (output && output.state === 'started') await output.cancel().catch(() => {});
+    if (e === FAST_CANCEL) return 'cancelled';
+    console.warn('Fast export failed, using the real-time recorder instead:', e);
+    return null;
+  } finally {
+    try { input.dispose(); } catch (e) {}
+  }
+}
+
+function showExport(blob, ext) {
+  const a = $('#dl'); if (a.href) URL.revokeObjectURL(a.href);
+  a.href = URL.createObjectURL(blob);
+  a.download = S.file.name.replace(/\.[^.]+$/, '') + '_vertical.' + ext;
+  a.textContent = `Download again (${(blob.size / 1048576).toFixed(1)} MB ${ext.toUpperCase()})`;
+  a.hidden = false; a.click();
+  expStatus(`Saved ${a.download} to your Downloads.` + (ext === 'webm' ? ' Your Chrome saved WebM; TikTok and YouTube accept it, and updating Chrome gives MP4.' : ''), 1);
+}
 $('#expBtn').onclick = async () => {
   if (!S.file || S.exporting) return;
+  ensureAudio(); actx.resume(); // inside the click, so sound still works if we fall back
+  // try the fast export first; if this browser or file can't use it, fall through to the real-time recorder
+  {
+    const fps0 = +$('#fps').value, br0 = (+$('#quality').value || 20) * 1e6;
+    S.exporting = true; cancelReq = false; document.body.classList.add('busy');
+    $('#expBtn').disabled = true; $('#dl').hidden = true;
+    video.pause(); expStatus('Exporting…', 0);
+    let res = null;
+    try { res = await fastExport(fps0, br0, (p) => expStatus(`Exporting… ${Math.round(p * 100)}%`, p)); }
+    finally { S.exporting = false; document.body.classList.remove('busy'); $('#expBtn').disabled = false; draw(); }
+    if (res === 'cancelled') { cancelReq = false; $('#expStatus').hidden = true; toast('Export cancelled.'); return; }
+    if (res) { showExport(res.blob, res.ext); return; }
+  }
   const mime = pickMime();
   if (!mime) { toast("This browser can't record video. Use a recent version of Chrome."); return; }
   ensureAudio(); await actx.resume();
@@ -2114,13 +2241,7 @@ $('#expBtn').onclick = async () => {
   }
   if (cancelReq) { cancelReq = false; $('#expStatus').hidden = true; toast('Export cancelled.'); return; }
   const type = mime.split(';')[0], ext = type === 'video/mp4' ? 'mp4' : 'webm';
-  const blob = new Blob(parts, { type });
-  const a = $('#dl'); if (a.href) URL.revokeObjectURL(a.href);
-  a.href = URL.createObjectURL(blob);
-  a.download = S.file.name.replace(/\.[^.]+$/, '') + '_vertical.' + ext;
-  a.textContent = `Download again (${(blob.size / 1048576).toFixed(1)} MB ${ext.toUpperCase()})`;
-  a.hidden = false; a.click();
-  expStatus(`Saved ${a.download} to your Downloads.` + (ext === 'webm' ? ' Your Chrome saved WebM; TikTok and YouTube accept it, and updating Chrome gives MP4.' : ''), 1);
+  showExport(new Blob(parts, { type }), ext);
 };
 
 setLayout(S.layout);
