@@ -12,6 +12,16 @@ Runs as a Cloudflare Worker with one Durable Object, on the free Workers plan.
   or when several people ask for a clip.
 - Waits between clips of the same streamer, and stops after a set number per stream.
 
+## Rising streamers
+
+The **Rising** tab finds streamers who are growing fast, so you can clip them before other clippers pile on.
+Every 30 minutes it looks at who's live in the categories you pick (Just Chatting by default), within a size range
+and language, and keeps 14 days of viewer and follower history for up to 500 channels (`src/rising.js`).
+It ranks them by viewers this week vs before, followers gained per day, and how many views their clips get.
+For the first few days, before there's history, it ranks by early signs like lots of viewers for few followers.
+Each check is split into small steps, because Cloudflare's free plan allows 50 outside requests per run.
+With the morning digest on, the top 3 show up in Discord once there are 2 days of history.
+
 ## Twitch access
 
 Uses Twitch's device sign-in, so no client secret is stored. Scopes: `user:read:chat`, `clips:edit`, `editor:manage:clips`.
